@@ -6,11 +6,12 @@ from datetime import datetime, timedelta
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
-from astrbot.api.message_components import At, Plain
-from astrbot.api.star import Context, Star, register
+from astrbot.api.message_components import At, Image, Plain
+from astrbot.api.star import Context, Star, StarTools, register
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 
+from .bus import BUS_ROUTES, DEFAULT_BUS_ROUTES, BusService, BusUpdateError
 from .service import DEFAULT_THRESHOLD, CquService
 from .store import Store
 from .tools import FeeQueryError
@@ -20,7 +21,7 @@ DAILY_HOUR = 9
 
 
 @register(
-    "astrbot_plugin_cqu_astrcat", "Xiaokun10032", "简单的cqu一卡通聚合查询bot", "0.3"
+    "astrbot_plugin_cqu_astrcat", "Xiaokun10032", "简单的cqu一卡通聚合查询bot", "0.4"
 )
 class CquAstrcat(Star):
     """cqu 一卡通聚合查询插件入口：注册、生命周期与命令转发。"""
@@ -30,22 +31,35 @@ class CquAstrcat(Star):
         self.config = config
         self.store = Store(self)
         self.service = CquService(config, self.store)
+        self.bus_service = BusService(
+            StarTools.get_data_dir("astrbot_plugin_cqu_astrcat") / "bus",
+            timeout=int(config.get("timeout", 10)),
+        )
         self._daily_task: asyncio.Task | None = None
+        self._bus_refresh_task: asyncio.Task | None = None
 
     # ---------- 生命周期 ----------
     async def initialize(self):
-        """插件实例化后调用：启动连接池、迁移旧数据并开启每日任务。"""
+        """Start clients, migrate data, and launch background tasks."""
         await self.service.start()
+        await self.bus_service.start()
         await self.store.migrate_legacy_bindings()
         self._daily_task = asyncio.create_task(self._daily_loop())
+        self._bus_refresh_task = asyncio.create_task(self.bus_service.refresh())
 
     async def terminate(self):
-        """插件卸载/停用时调用：停止每日任务并释放连接池。"""
+        """Cancel background tasks and close HTTP connection pools."""
         if self._daily_task is not None:
             self._daily_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._daily_task
             self._daily_task = None
+        if self._bus_refresh_task is not None:
+            self._bus_refresh_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._bus_refresh_task
+            self._bus_refresh_task = None
+        await self.bus_service.close()
         await self.service.close()
 
     # ---------- 每日任务 ----------
@@ -63,14 +77,17 @@ class CquAstrcat(Star):
             await self._daily_job()
 
     async def _daily_job(self) -> tuple[int, int] | None:
-        """记录全部绑定用户的余额快照，并推送余额不足提醒。
+        """Refresh bus timetables, record balance snapshots, and push alerts.
 
-        单次执行失败只记录日志；单个用户的提醒推送失败也不会中断其余用户。
+        Bus refresh failures are handled independently by BusService. A fee task
+        failure is logged, and one failed alert does not interrupt other alerts.
 
         Returns:
-            ``(快照用户数, 成功推送的提醒数)``；整体执行失败时为 None。
+            A ``(snapshot user count, pushed alert count)`` tuple, or None when
+            the fee snapshot task fails.
         """
         try:
+            await self.bus_service.refresh()
             bindings = await self.store.get_bindings()
             balances = await self.service.snapshot_all(bindings)
             previous = await self.store.previous_snapshot()
@@ -218,6 +235,26 @@ class CquAstrcat(Star):
         if usage is not None and usage.spent > 0:
             text += f"\n📈 自 {usage.since} 以来已用电 {usage.spent:.2f} 元"
         yield event.plain_result(text)
+
+    @cqu.command("bus")
+    async def bus(self, event: AstrMessageEvent, route: str = ""):
+        """Send school bus timetables: /cqu bus [AD|DA|DL|DE]."""
+        route = route.strip().upper()
+        if not route:
+            routes = DEFAULT_BUS_ROUTES
+        elif route in BUS_ROUTES:
+            routes = (route,)
+        else:
+            yield event.plain_result("用法：/cqu bus [AD|DA|DL|DE]")
+            return
+
+        try:
+            paths = await self.bus_service.get_paths(routes)
+        except BusUpdateError:
+            yield event.plain_result("校车时刻表暂时不可用，请稍后重试")
+            return
+
+        yield event.chain_result([Image.fromFileSystem(str(path)) for path in paths])
 
     # ---------- 调试入口（验证完毕后请连同本段一起删除） ----------
     @cqu.command("debug_daily")
