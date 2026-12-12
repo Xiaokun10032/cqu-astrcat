@@ -256,6 +256,24 @@ class CquAstrcat(Star):
 
         yield event.chain_result([Image.fromFileSystem(str(path)) for path in paths])
 
+    @cqu.command("help", alias={"h"})
+    async def help(self, event: AstrMessageEvent):
+        """Show usage for all registered commands: /cqu help or /cqu h."""
+        yield event.plain_result(
+            "CQU 命令用法：\n"
+            "/cqu help（/cqu h）- 显示本帮助\n"
+            "/cqu bind <房间号>（/cqu b）- 绑定房间，例如 /cqu bind B4611\n"
+            "/cqu unbind（/cqu ub）- 解除房间绑定\n"
+            "/cqu myroom - 查看当前绑定的房间\n"
+            "/cqu fee - 查询绑定房间的电费\n"
+            "/cqu remind - 查看余额提醒设置\n"
+            "/cqu remind on [阈值] - 开启余额提醒，默认 10 元\n"
+            "/cqu remind off - 关闭余额提醒\n"
+            "/cqu bus - 发送 A→D、D→A 两张校车时刻表\n"
+            "/cqu bus <AD|DA|DL|DE> - 发送指定线路时刻表，不区分大小写\n"
+            "/cqu debug_daily - 手动执行每日任务（仅管理员）"
+        )
+
     # ---------- 调试入口（验证完毕后请连同本段一起删除） ----------
     @cqu.command("debug_daily")
     @filter.permission_type(filter.PermissionType.ADMIN)

@@ -12,6 +12,8 @@
     - token: 在微信一卡通登陆后抓包获得
     - cookie: 已预置，老校区/虎溪的查询接口不同，cookie需分开设置
     - other args: 已预置，方便接口变动后更改
+- 帮助命令
+    - `/cqu help` 或 `/cqu h`：展示已注册命令的用法
 - 校车命令
     - `/cqu bus`：发送 A→D、D→A 两张时刻表
     - `/cqu bus AD`：发送 A→D 时刻表
